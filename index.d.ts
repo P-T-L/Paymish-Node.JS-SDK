@@ -8,8 +8,11 @@ export interface RequestOptions {
 }
 
 export interface HttpClientOptions {
+  /** Your sk_test_ or sk_live_ key. Sent as the Authorization header on every request. */
+  secretKey?: string;
   baseUrl?: string;
   timeout?: number;
+  /** Retries for GET requests only. Requests that change data are never sent again. */
   maxRetries?: number;
   retryDelayMs?: number;
 }

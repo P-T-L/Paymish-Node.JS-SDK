@@ -12,7 +12,7 @@ class InitializeCheckout {
    *
    * @param {Object} payload - Initialization details
    * @param {string} payload.email - Customer's email address
-   * @param {string|number} payload.amount - Amount in currency subunits (e.g. kobo/cents)
+   * @param {string|number} payload.amount - Amount in naira (5000 is ₦5,000)
    * @param {Object} [options] - Optional request overrides (e.g. headers, timeout, idempotencyKey)
    * @returns {Promise<Object>} API response payload
    */
@@ -37,7 +37,7 @@ class InitializeCheckout {
    *
    * @param {Object} payload - Initialization details
    * @param {string} payload.email - Customer's email address
-   * @param {string|number} payload.amount - Amount in currency subunits (e.g. kobo/cents)
+   * @param {string|number} payload.amount - Amount in naira (5000 is ₦5,000)
    * @param {string} [payload.reference] - Optional unique reference for this transaction
    * @param {Object} [options] - Optional request overrides (e.g. headers, timeout, idempotencyKey)
    * @returns {Promise<Object>} API response payload containing virtual account details

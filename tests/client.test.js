@@ -46,7 +46,7 @@ describe("HttpClient Base URL Guard", () => {
         json: jest.fn().mockResolvedValueOnce(mockSuccessResponseBody),
       });
 
-    const response = await client.request("POST", "/api/test");
+    const response = await client.request("GET", "/api/test");
 
     expect(global.fetch).toHaveBeenCalledTimes(2);
     expect(response).toEqual(mockSuccessResponseBody);
@@ -170,65 +170,86 @@ describe("HttpClient Idempotency Key Support", () => {
     expect(config.headers["Idempotency-Key"]).toBeUndefined();
   });
 
-  test("should preserve the SAME explicit idempotency key across retry attempts on 500 error", async () => {
-    // Attempt 1: 500 Error
-    global.fetch.mockResolvedValueOnce({
+  test.each(["POST", "PUT", "PATCH", "DELETE"])(
+    "should never send a %s again after a 5xx, even with an idempotency key",
+    async (method) => {
+      global.fetch.mockResolvedValue({
+        ok: false,
+        status: 500,
+        headers: { get: () => "application/json" },
+        json: jest.fn().mockResolvedValue({ error: "Server error" }),
+      });
+
+      await expect(
+        client.request(method, "/v1/transfers", { amount: 1000 }, { idempotencyKey: "key_1" })
+      ).rejects.toMatchObject({ statusCode: 500, message: "Server error" });
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test("should never send a POST again after an HTML 502 page", async () => {
+    global.fetch.mockResolvedValue({
       ok: false,
-      status: 500,
-      headers: { get: () => "application/json" },
-      json: jest.fn().mockResolvedValueOnce({ status: "error", message: "Server error" }),
+      status: 502,
+      headers: { get: () => "text/html" },
+      text: jest.fn().mockResolvedValue("<html>Bad Gateway</html>"),
     });
 
-    // Attempt 2: 200 Success
-    global.fetch.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      headers: { get: () => "application/json" },
-      json: jest.fn().mockResolvedValueOnce({ status: "success" }),
+    await expect(client.request("POST", "/v1/transfers", { amount: 1000 })).rejects.toMatchObject({
+      statusCode: 502,
     });
-
-    await client.request(
-      "POST",
-      "/v1/transfers",
-      { amount: 1000 },
-      { idempotencyKey: "fixed_retry_key_789" }
-    );
-
-    expect(global.fetch).toHaveBeenCalledTimes(2);
-
-    const [, attempt1Config] = global.fetch.mock.calls[0];
-    const [, attempt2Config] = global.fetch.mock.calls[1];
-
-    expect(attempt1Config.headers["Idempotency-Key"]).toBe("fixed_retry_key_789");
-    expect(attempt2Config.headers["Idempotency-Key"]).toBe("fixed_retry_key_789");
+    expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
-  test("should preserve the SAME auto-generated idempotency key across network timeout retries", async () => {
+  test("should never send a POST again after a timeout", async () => {
     const timeoutError = new Error("Request timed out");
     timeoutError.name = "TimeoutError";
+    global.fetch.mockRejectedValue(timeoutError);
 
-    // Attempt 1: Timeout error
-    global.fetch.mockRejectedValueOnce(timeoutError);
+    await expect(client.request("POST", "/v1/refunds", { id: "tx_123" })).rejects.toMatchObject({
+      statusCode: 408,
+    });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
 
-    // Attempt 2: 200 Success
-    global.fetch.mockResolvedValueOnce({
+  test("should retry a GET after a timeout", async () => {
+    const timeoutError = new Error("Request timed out");
+    timeoutError.name = "TimeoutError";
+    global.fetch.mockRejectedValueOnce(timeoutError).mockResolvedValueOnce({
       ok: true,
       status: 200,
       headers: { get: () => "application/json" },
       json: jest.fn().mockResolvedValueOnce({ status: "success" }),
-      text: jest.fn().mockResolvedValueOnce('{"status": "success"}'),
     });
 
-    await client.request("POST", "/v1/refunds", { transaction_id: "tx_123" });
-
+    await expect(client.request("GET", "/v1/transfers")).resolves.toEqual({ status: "success" });
     expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+});
 
-    const [, attempt1Config] = global.fetch.mock.calls[0];
-    const [, attempt2Config] = global.fetch.mock.calls[1];
+describe("HttpClient secretKey", () => {
+  beforeEach(() => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      json: jest.fn().mockResolvedValue({ status: "success" }),
+    });
+  });
 
-    const generatedKey = attempt1Config.headers["Idempotency-Key"];
+  test("should send the secret key as the Authorization header", async () => {
+    await new HttpClient({ secretKey: "sk_test_abc" }).request("GET", "/api/test");
+    const [, config] = global.fetch.mock.calls[0];
+    expect(config.headers.Authorization).toBe("Bearer sk_test_abc");
+  });
 
-    expect(generatedKey).toMatch(/^sdk_auto_/);
-    expect(attempt2Config.headers["Idempotency-Key"]).toBe(generatedKey);
+  test("should let a request use its own authorization header", async () => {
+    await new HttpClient({ secretKey: "sk_test_abc" }).request("GET", "/api/test", null, {
+      headers: { authorization: "Bearer other" },
+    });
+    const [, config] = global.fetch.mock.calls[0];
+    expect(config.headers.authorization).toBe("Bearer other");
+    expect(config.headers.Authorization).toBeUndefined();
   });
 });

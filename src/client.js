@@ -2,10 +2,13 @@ const { PaymishError } = require("./errors");
 
 const { randomUUID } = require("crypto");
 
+const SAFE_TO_RETRY = new Set(["GET", "HEAD"]);
+
 class HttpClient {
   constructor(options = {}) {
     const rawBaseUrl = options.baseUrl || "https://api.paymish.com";
     this.baseUrl = this._validateAndNormalizeBaseUrl(rawBaseUrl);
+    this.secretKey = options.secretKey || null;
     this.timeout = options.timeout || 10000; // Default timeout: 10 seconds
     this.maxRetries = options.maxRetries ?? 3;
     this.retryDelayMs = options.retryDelayMs ?? 500;
@@ -83,9 +86,14 @@ class HttpClient {
     // Check if the body is a FormData instance (for multipart file uploads)
     const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
 
+    const hasAuthorization = Object.keys(requestHeaders).some(
+      (name) => name.toLowerCase() === "authorization"
+    );
+
     // Prepare Base Headers (omit Content-Type for FormData)
     const finalHeaders = {
       ...(isFormData ? {} : { "Content-Type": "application/json" }),
+      ...(this.secretKey && !hasAuthorization ? { Authorization: `Bearer ${this.secretKey}` } : {}),
       ...requestHeaders,
     };
 
@@ -93,9 +101,12 @@ class HttpClient {
       finalHeaders["Idempotency-Key"] = idempotencyKey;
     }
 
+    // Only reads are retried. A 5xx or a timeout does not say whether the server
+    // acted on the request, so sending a transfer or payment again could pay twice.
+    const maxRetries = SAFE_TO_RETRY.has(method.toUpperCase()) ? this.maxRetries : 0;
     let attempt = 0;
 
-    while (attempt <= this.maxRetries) {
+    while (attempt <= maxRetries) {
       attempt++;
 
       const config = {
@@ -122,7 +133,7 @@ class HttpClient {
           const rawText = await response.text();
 
           // Check if non-JSON response is a retryable 5xx error
-          if (response.status >= 500 && attempt <= this.maxRetries) {
+          if (response.status >= 500 && attempt <= maxRetries) {
             const delay = this.retryDelayMs * Math.pow(2, attempt - 1);
             await this._sleep(delay);
             continue;
@@ -137,7 +148,7 @@ class HttpClient {
         }
 
         // Check if application JSON response is a 5xx error that can be retried
-        if (response.status >= 500 && attempt <= this.maxRetries) {
+        if (response.status >= 500 && attempt <= maxRetries) {
           const delay = this.retryDelayMs * Math.pow(2, attempt - 1);
           await this._sleep(delay);
           continue;
@@ -146,7 +157,7 @@ class HttpClient {
         // Handle standard client 4xx errors or other unhandled errors
         if (!response.ok || data.status === "error") {
           throw new PaymishError(
-            data.message || "An error occurred during the request",
+            data.message || data.error || "An error occurred during the request",
             response.status,
             data.errors || null,
             body
@@ -158,7 +169,7 @@ class HttpClient {
         const isTimeout = error.name === "TimeoutError" || error.name === "AbortError";
 
         // Retry network timeouts if attempts remaining
-        if (isTimeout && attempt <= this.maxRetries) {
+        if (isTimeout && attempt <= maxRetries) {
           const delay = this.retryDelayMs * Math.pow(2, attempt - 1);
           await this._sleep(delay);
           continue;

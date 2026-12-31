@@ -14,7 +14,7 @@ const compat = new FlatCompat({
 });
 
 export default defineConfig([
-  globalIgnores(["**/node_modules/", "**/coverage/", "**/dist/"]),
+  globalIgnores(["**/node_modules/", "**/coverage/", "**/dist/", "eslint.config.mjs"]),
   {
     extends: compat.extends("eslint:recommended", "plugin:prettier/recommended"),
 

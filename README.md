@@ -1,32 +1,18 @@
 # Paymish Node.js SDK
 
-The official Node.js SDK for integrating with the **Paymish API**. Built with **zero runtime dependencies** using native `fetch` and modern asynchronous JavaScript standards.
+The official Node.js SDK for the [Paymish](https://paymish.com) API. No runtime dependencies, and TypeScript types are included.
 
-**Official Developer API docs:** https://docs.paymish.com/
-
-**Official Swagger API docs:** https://api.paymish.com/api/user-service/external/v1/docs/
-
----
-
-## Features
-
-- **Zero Runtime Dependencies:** Built entirely on Node.js native `fetch` and core cryptography modules.
-- **Resilient HTTP Engine:** Automatic retries with exponential backoff for transient server errors (`5xx`) and network timeouts.
-- **Automatic Idempotency:** Auto-generates unique `Idempotency-Key` headers for state-changing HTTP requests (`POST`, `PUT`, `PATCH`).
-- **Data Sanitization:** Automatically redacts sensitive fields (API keys, secret tokens, credentials) on attached error objects and logs.
-- **First-Class TypeScript Support:** Includes comprehensive TypeScript definitions (`index.d.ts`) out of the box for auto-completion and inline documentation.
+**Documentation:** https://docs.paymish.com
 
 ---
 
 ## Installation
 
-Install via `npm`:
-
 ```bash
-npm install paymish-node.js-sdk
+npm install github:P-T-L/Paymish-Node.JS-SDK
 ```
 
-> **Requirement:** Node.js `>= 18.0.0` is required for native `fetch` and `AbortSignal.timeout` support.
+Needs Node.js 18 or newer. Run it on your server only: your secret key must never reach a browser or a mobile app.
 
 ---
 
@@ -34,68 +20,62 @@ npm install paymish-node.js-sdk
 
 ```javascript
 const Paymish = require("paymish-node.js-sdk");
+const { PaymishError } = Paymish;
 
-// Initialize the client
-const paymish = new Paymish({
-  baseUrl: "[https://api.paymish.com](https://api.paymish.com)", // Optional (default: [https://api.paymish.com](https://api.paymish.com))
-  timeout: 10000, // Optional request timeout in ms (default: 10000)
-});
+const paymish = new Paymish({ secretKey: process.env.PAYMISH_SECRET_KEY });
 
-async function main() {
+// 1. Start a payment and send the customer to the checkout page
+async function startPayment() {
   try {
-    // 1. Generate Auth Token
-    const authResponse = await paymish.auth.generateToken({
-      public_key: "pk_test_123456789",
-      secret_key: "sk_test_987654321",
+    const payment = await paymish.initializeCheckout.initializeTransaction({
+      email: "ada@example.com",
+      amount: 5000, // naira, so this is ₦5,000
+      reference: "ORDER-1042",
+      callback_url: "https://yourshop.com/paid",
     });
-
-    console.log("Token Generated:", authResponse);
-
-    // 2. Interact with Business API
-    const businessDetails = await paymish.business.getDetails({
-      headers: {
-        Authorization: `Bearer ${authResponse.data.token}`,
-      },
-    });
-
-    console.log("Business Profile:", businessDetails);
+    return payment.data.authorization_url;
   } catch (error) {
-    if (error instanceof Paymish.PaymishError) {
-      console.error(`Paymish Error [${error.statusCode}]:`, error.message);
-      console.error("Validation Errors:", error.errors);
-      console.error("Sanitized Request Payload:", error.requestData);
-    } else {
-      console.error("Unexpected Error:", error);
+    if (error instanceof PaymishError) {
+      console.error(error.statusCode, error.message);
     }
+    throw error;
   }
 }
 
-main();
+// 2. When they come back, check the payment before you deliver
+async function isPaid(reference) {
+  const check = await paymish.transactions.verifyTransaction(reference);
+  return check.data.status === "completed";
+}
 ```
+
+Compare the amount as well as the status before you give value.
 
 ---
 
 ## Client Configuration
 
-When instantiating the Paymish client, you can pass an optional configuration object to customize global HTTP execution behavior:
-
 ```javascript
 const paymish = new Paymish({
-  baseUrl: "[https://api.paymish.com](https://api.paymish.com)",
-  timeout: 10000, // Request timeout in milliseconds (default: 10000)
-  maxRetries: 3, // Max retry attempts for 5xx errors and timeouts (default: 3)
-  retryDelayMs: 500, // Initial base delay for exponential backoff in ms (default: 500)
+  secretKey: process.env.PAYMISH_SECRET_KEY,
+  timeout: 10000,
+  maxRetries: 3,
 });
 ```
 
-### Options
+| Option         | Default                     | What it does                                                                                                                                          |
+| :------------- | :-------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `secretKey`    | none                        | Your `sk_test_...` or `sk_live_...` key, sent as the `Authorization` header on every request. An `Authorization` header passed to a single call wins. |
+| `baseUrl`      | `"https://api.paymish.com"` | API address. Must be `http:` or `https:`.                                                                                                             |
+| `timeout`      | `10000`                     | Request timeout in milliseconds.                                                                                                                      |
+| `maxRetries`   | `3`                         | Extra attempts for `GET` requests after a `5xx` or a timeout.                                                                                         |
+| `retryDelayMs` | `500`                       | Wait before the first retry, doubled each time.                                                                                                       |
 
-| Property       | Type     | Default                     | Description                                                                                            |
-| :------------- | :------- | :-------------------------- | :----------------------------------------------------------------------------------------------------- |
-| `baseUrl`      | `string` | `"https://api.paymish.com"` | Base API endpoint. Enforces `http:` or `https:` protocol and normalizes trailing slashes.              |
-| `timeout`      | `number` | `10000`                     | Request timeout duration in milliseconds.                                                              |
-| `maxRetries`   | `number` | `3`                         | Maximum retry attempts for retryable `5xx` responses and network timeouts.                             |
-| `retryDelayMs` | `number` | `500`                       | Base delay in milliseconds used for exponential backoff calculations (`retryDelayMs * 2^(attempt-1)`). |
+### Retries
+
+Only `GET` requests are sent again after a `5xx` response or a timeout. Requests that change data (payments, transfers, refunds) are sent once, because a failed response does not say whether Paymish acted on the request and sending it again could pay twice.
+
+If a payment or transfer call fails with a timeout or a `5xx`, look the reference up before you try again.
 
 ---
 
@@ -580,7 +560,7 @@ Initializes a standard checkout transaction from your backend.
 
 - `payload (Object, Required)`
   - `email (string, Required)` — Customer's email address.
-  - `amount (string \| number, Required)` — Amount in currency subunits (e.g. kobo/cents).
+  - `amount (string \| number, Required)` — Amount in naira (`5000` is ₦5,000).
 - `options (Object, Optional)` — Custom per-request options.
 
 ```javascript
@@ -596,7 +576,7 @@ Initializes a transaction and gets back a one-time Dynamic Virtual Account (bank
 
 - `payload (Object, Required)`
   - `email (string, Required)` — Customer's email address.
-  - `amount (string \| number, Required)` — Amount in currency subunits.
+  - `amount (string \| number, Required)` — Amount in naira (`5000` is ₦5,000).
   - `reference (string, Optional)` — Optional unique reference for this transaction (auto-generated if omitted).
 - `options (Object, Optional)` — Custom per-request options.
 
@@ -2324,7 +2304,7 @@ const banks = await paymish.transfer.getAllBanks(
 Initiates a single transfer to a user.
 
 - `payload (Object, Required)`
-  - `amount (number, Required)` — Amount to be transferred, in the smallest currency unit (e.g., cents).
+  - `amount (number, Required)` — Amount to send, in naira (`5000` is ₦5,000).
   - `bankCode (string, Required)` — Code of the bank where the recipient's account is held.
   - `bankName (string, Optional)` — Name of the bank where the recipient's account is held.
   - `accountNumber (string, Required)` — Recipient's bank account number.
@@ -2669,10 +2649,7 @@ SDK resource methods accept an optional `options` argument that allows overridin
 
 ```javascript
 await paymish.business.getDetails({
-  headers: {
-    Authorization: "Bearer YOUR_SECRET_KEY",
-    "X-Custom-Header": "CustomValue",
-  },
+  headers: { "X-Custom-Header": "CustomValue" },
   customTimeout: 3000, // Enforce a 3-second timeout for this request only
 });
 ```
