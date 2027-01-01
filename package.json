@@ -3,6 +3,11 @@
   "version": "1.1.0",
   "description": "Official Node.js SDK for Paymish API",
   "main": "index.js",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "src"
+  ],
   "scripts": {
     "test": "jest",
     "lint": "eslint .",
